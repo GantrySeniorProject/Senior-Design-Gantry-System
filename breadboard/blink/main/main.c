@@ -1,30 +1,29 @@
 /*
-  main.c - 3-axis gantry test bench (X, Y carriage + Z attachment), native ESP-IDF v6.0 (C)
+  main.c - 2-axis gantry test bench (X, Y carriage), native ESP-IDF v6.0 (C)
   Board : Freenove ESP32-WROVER (target esp32). Leave the camera UNPLUGGED.
   Console: ESP-IDF monitor (115200). Type a command and press Enter.
 
-  Only the steppers and the keypad are used. Three 28BYJ-48 + ULN2003 boards
-  stand in for the X, Y and Z axes. The controller itself is in motion.h
-  (tested on the PC); this file drives the coils, reads the keypad and runs
-  the console.
+  Only the steppers and the keypad's E-stop (*) are used. Two 28BYJ-48 +
+  ULN2003 boards stand in for the X and Y axes. The controller itself is in
+  motion.h (tested on the PC); this file drives the coils, reads the E-stop
+  and runs the console. The limits are simulated presses (p.. commands, the
+  web page's MIN / MAX buttons).
 
-    - motion_tick  (esp_timer, 1 kHz): keypad + simulated presses -> motion.h
+    - motion_tick  (esp_timer, 1 kHz): E-stop + simulated presses -> motion.h
     - report_task  (core 1): fault messages, backup E-stop check, telemetry, @S status
     - console_task (core 1): serial commands
 
   Commands:
-    h            home all axes: Z first (ends raised; only with USE_Z_AXIS), then X, then Y.
-                 Each axis: toward MIN until MIN is pressed, then toward MAX until MAX.
-                 Then X and Y drive back to 0,0, the starting position.
-    h x|y|z      home one axis
+    h            home X, then Y. Each axis: toward MIN until MIN is pressed, then
+                 toward MAX until MAX. Then X and Y drive back to 0,0, the starting position.
+    h x|y        home one axis
     g <x> <y>    straight-line S-curve move to X/Y coordinates 0..4096
     w x1 y1 x2 y2 ...  drive a path: one straight move per waypoint, in order (up to
                  64 waypoints; the web page sends these from its A* planner)
-    z <c>        move the attachment: 0 = down (Z MIN) .. 4096 = up (Z MAX)
-    k [x|y|z] <n> simulate n skipped steps on an axis (default X)
+    k [x|y] <n>  simulate n skipped steps on an axis (default X)
     x            stop now
     e            software E-stop (latches ESTOP, same as keypad *)
-    p<axis><0|1> simulated MIN (0) / MAX (1) press, e.g. px0, py1, pz0 (p0 / p1 = X)
+    p<axis><0|1> simulated MIN (0) / MAX (1) press: px0, px1, py0, py1 (p0 / p1 = X)
     r            reset a fault (then home again)
     r k          after an E-stop only: reset and KEEP homing (only if nothing moved)
     t            toggle 1 s telemetry printout
@@ -34,10 +33,8 @@
   PIN MAP (full plan in breadboard/pinplan.txt)
     X stepper IN1..IN4 : GPIO 13, 14, 27, 26
     Y stepper IN1..IN4 : GPIO 23, 22, 21, 19
-    Z stepper IN1..IN4 : GPIO 18, 25, 15, 2   (GPIO 2 = on-board LED, it flickers with Z)
-    Keypad C1 / C2 / R1 : GPIO 4 / 32 / 33     Keypad R4 : GND
-    Keypad C3 / C4      : GPIO 34 / 35, each with a 10k pull-up to 3.3V (USE_YZ_KEYS)
-      * = E-stop, 0/1 = X MIN/MAX, #/3 = Y MIN/MAX, D/A = Z MIN/MAX (see keypad.h)
+    Keypad pin 4 (C1)   : GPIO 4     Keypad pin 5 (R4) : GND
+      * = E-stop; no other key does anything (see keypad.h)
 */
 
 #include <stdio.h>
@@ -48,7 +45,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
-#include "esp_rom_sys.h"
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "keypad.h"
@@ -58,23 +54,8 @@
 static const gpio_num_t COIL_PINS[MOTION_AXES][4] = {
   { GPIO_NUM_13, GPIO_NUM_14, GPIO_NUM_27, GPIO_NUM_26 },   // X
   { GPIO_NUM_23, GPIO_NUM_22, GPIO_NUM_21, GPIO_NUM_19 },   // Y
-  { GPIO_NUM_18, GPIO_NUM_25, GPIO_NUM_15, GPIO_NUM_2  },   // Z
 };
-#define PIN_KP_C1      GPIO_NUM_4    // keypad column 1: * (E-stop) and 1 (X MAX)
-#define PIN_KP_C2      GPIO_NUM_32   // keypad column 2: 0 (X MIN)
-#define PIN_KP_C3      GPIO_NUM_34   // keypad column 3: # (Y MIN) and 3 (Y MAX), external pull-up
-#define PIN_KP_C4      GPIO_NUM_35   // keypad column 4: D (Z MIN) and A (Z MAX), external pull-up
-#define PIN_KP_R1      GPIO_NUM_33   // keypad row 1, open-drain scan line for 1 / 3 / A
-
-// GPIO 34 / 35 have no internal pull-ups. Keep 0 until the two 10k pull-ups and
-// the C3 / C4 wires are in, or the floating pins read as random limit presses.
-// With 0, the Y / Z limits come only from px/py/pz (web page MIN / MAX buttons).
-#define USE_YZ_KEYS       0
-
-// Z axis (attachment). 0 = only X and Y are tested: "h" homes X then Y, Z can't be
-// homed or moved, its coils stay off and keypad C4 (GPIO 35) isn't read.
-// Set to 1 once the Z motor is wired: "h" then homes Z first (it ends raised).
-#define USE_Z_AXIS        0
+#define PIN_KP_C1      GPIO_NUM_4    // keypad pin 4 (column 1): * = E-stop (pin 5, R4, to GND)
 
 // ----------------------------- Tuning -------------------------------------
 // Kit stepper (28BYJ-48), half-step mode: about 4096 half-steps per output turn.
@@ -87,9 +68,9 @@ static const gpio_num_t COIL_PINS[MOTION_AXES][4] = {
 #define HOME_MAX_STEPS    0        // homing gives up after this many steps per end; 0 = never
                                    // (it runs until the limit is pressed; stop it with x or the E-stop)
 
-// Flip an axis's turning direction (X, Y, Z) if MIN drives the wrong way.
-// X and Y are reversed: before this, MIN went right (X) and up (Y).
-static const bool MOTOR_REVERSE[3] = { true, true, false };
+// Flip an axis's turning direction (X, Y) if MIN drives the wrong way.
+// Both are reversed: before this, MIN went right (X) and up (Y).
+static const bool MOTOR_REVERSE[MOTION_AXES] = { true, true };
 #define SKIP_THRESHOLD    4        // allowed commanded-vs-encoder error
 #define VIRT_PRESS_MS     150      // how long a p.. simulated limit press lasts
 #define STATUS_PERIOD_MS  50       // "@S" status line rate for the web page (20 Hz)
@@ -129,35 +110,19 @@ static void hw_step(void *ctx, int a, int dir) {         // called by motion.h, 
   lastStepMs[a] = millis32();
 }
 
-// ----------------------------- Keypad -------------------------------------
-// motion_tick and report_task read it from different cores; the lock keeps
-// one read's R1 scan from overlapping the other's static reads.
-static portMUX_TYPE keypadMux = portMUX_INITIALIZER_UNLOCKED;
-static int  kp_get(int pin)            { return gpio_get_level((gpio_num_t)pin); }
-static void kp_set(int pin, int level) { gpio_set_level((gpio_num_t)pin, (uint32_t)level); }
-static const keypad_io_t kpIo = {
-  .get = kp_get, .set = kp_set, .delay_us = esp_rom_delay_us,
-  .pinC1 = PIN_KP_C1, .pinC2 = PIN_KP_C2, .pinR1 = PIN_KP_R1,
-  .pinC3 = USE_YZ_KEYS ? PIN_KP_C3 : -1,
-  .pinC4 = (USE_YZ_KEYS && USE_Z_AXIS) ? PIN_KP_C4 : -1,   // Z keys only with the Z axis on
-};
-
-static keypad_state_t kp_read(void) {
-  portENTER_CRITICAL(&keypadMux);
-  keypad_state_t s = keypad_read(&kpIo);
-  portEXIT_CRITICAL(&keypadMux);
-  return s;
-}
+// ----------------------------- Keypad (E-stop only) -----------------------
+static int kp_get(int pin) { return gpio_get_level((gpio_num_t)pin); }
+static const keypad_io_t kpIo = { .get = kp_get, .pinC1 = PIN_KP_C1 };
+static bool estop_pressed(void) { return keypad_estop(&kpIo); }
 
 // ----------------------------- 1 kHz motion controller --------------------
 static void motion_timer_cb(void *arg) {
   (void)arg;
-  keypad_state_t kp = kp_read();
   uint32_t now = millis32();
-  motion_inputs_t in = { .estop = kp.estop };
-  for (int a = 0; a < MOTION_AXES; a++) {               // keypad or a p.. press
-    in.limMin[a] = kp.limMin[a] || (int32_t)(virtMinUntil[a] - now) > 0;
-    in.limMax[a] = kp.limMax[a] || (int32_t)(virtMaxUntil[a] - now) > 0;
+  motion_inputs_t in = { .estop = estop_pressed() };
+  for (int a = 0; a < MOTION_AXES; a++) {               // limits: p.. presses
+    in.limMin[a] = (int32_t)(virtMinUntil[a] - now) > 0;
+    in.limMax[a] = (int32_t)(virtMaxUntil[a] - now) > 0;
   }
   lastInputs = in;
   motionTicks++;
@@ -178,15 +143,14 @@ static void raise_estop(void) {
 
 // ----------------------------- Commands -----------------------------------
 static int axis_from_char(char c) {
-  switch (c) { case 'x': case 'X': return AXIS_X; case 'y': case 'Y': return AXIS_Y;
-               case 'z': case 'Z': return AXIS_Z; }
+  switch (c) { case 'x': case 'X': return AXIS_X; case 'y': case 'Y': return AXIS_Y; }
   return -1;
 }
 
 static char *skip_spaces(char *s) { while (*s == ' ') s++; return s; }
 
-static void start_move(int32_t x, int32_t y, int32_t z) {
-  int32_t c[MOTION_AXES] = { x, y, z };
+static void start_move(int32_t x, int32_t y) {
+  int32_t c[MOTION_AXES] = { x, y };
   portENTER_CRITICAL(&motionMux);
   move_result_t r = motion_start_move(&mc, c);
   portEXIT_CRITICAL(&motionMux);
@@ -198,13 +162,13 @@ static void start_homing(const int *axes, int n) {
   portENTER_CRITICAL(&motionMux);
   bool ok = motion_start_homing(&mc, axes, n);
   portEXIT_CRITICAL(&motionMux);
-  if (ok) printf("Homing: for each axis press its MIN key, then its MAX key "
-                 "(X: 0 then 1, Y: # then 3%s).\n", USE_Z_AXIS ? ", Z: D then A" : "");
+  if (ok) printf("Homing: for each axis press MIN, then MAX "
+                 "(px0 then px1, py0 then py1, or the web page's MIN / MAX).\n");
   else printf("Can't home now. Fault? r to reset first; moving? x to stop.\n");
 }
 
 static void reset_fault(bool keep) {
-  if (kp_read().estop) { printf("Release the e-stop (*) first.\n"); return; }
+  if (estop_pressed()) { printf("Release the e-stop (*) first.\n"); return; }
   portENTER_CRITICAL(&motionMux);
   keep_home_t k = motion_reset(&mc, keep);
   portEXIT_CRITICAL(&motionMux);
@@ -215,19 +179,12 @@ static void reset_fault(bool keep) {
               k == KEEP_NOT_HOMED ? "no axis was homed" : "an encoder moved");
 }
 
-#if USE_Z_AXIS
-static const int HOME_ALL[] = { AXIS_Z, AXIS_X, AXIS_Y };   // raise the attachment first
-#define HOME_ORDER_TEXT "Z, X, Y"
-#else
 static const int HOME_ALL[] = { AXIS_X, AXIS_Y };
-#define HOME_ORDER_TEXT "X, Y; Z disabled"
-#endif
-#define Z_DISABLED_MSG "Z axis is disabled (USE_Z_AXIS 0 in main.c).\n"
 
 static void print_help(void) {
-  printf("\nCommands: h [x|y|z] | g <x> <y> | w x1 y1 x2 y2.. | z <c> | k [axis] <n> | x | e | p<axis><0|1> | r | r k | t | q1 | q0 | ?\n"
-         "  h home (" HOME_ORDER_TEXT ", then back to 0,0), g X/Y move 0..4096, w path,\n   z attachment 0 (down)..4096 (up), k simulate skips,\n"
-         "  x stop, e E-stop, px0/px1/py0/py1/pz0/pz1 press MIN/MAX, r reset fault (r k: keep homing),\n"
+  printf("\nCommands: h [x|y] | g <x> <y> | w x1 y1 x2 y2.. | k [x|y] <n> | x | e | p<axis><0|1> | r | r k | t | q1 | q0 | ?\n"
+         "  h home (X, Y, then back to 0,0), g X/Y move 0..4096, w path, k simulate skips,\n"
+         "  x stop, e E-stop, px0/px1/py0/py1 press MIN/MAX, r reset fault (r k: keep homing),\n"
          "  t telemetry, q1/q0 web status\n");
 }
 
@@ -237,8 +194,8 @@ static void run_command(char *buf) {
   switch (cmd) {
     case 'h': {
       int a = axis_from_char(arg[0]);
-      if (a == AXIS_Z && !USE_Z_AXIS) { printf(Z_DISABLED_MSG); break; }
       if (a >= 0) { start_homing(&a, 1); break; }
+      if (*arg) { printf("h = home X then Y, h x / h y = one axis\n"); break; }   // e.g. old "h z"
       start_homing(HOME_ALL, (int)(sizeof HOME_ALL / sizeof HOME_ALL[0]));
     } break;
     case 'g': {
@@ -246,7 +203,7 @@ static void run_command(char *buf) {
       long x = strtol(arg, &endX, 10), y = strtol(endX, &endY, 10);
       if (endX == arg || endY == endX) { printf("g <x> <y>, each 0..4096\n"); break; }
       start_move((int32_t)rail_clamp((int32_t)x, 0, RAIL_COORD_MAX),
-                 (int32_t)rail_clamp((int32_t)y, 0, RAIL_COORD_MAX), -1);
+                 (int32_t)rail_clamp((int32_t)y, 0, RAIL_COORD_MAX));
     } break;
     case 'w': {                                // path: x1 y1 x2 y2 ...
       static int32_t pts[MOTION_PATH_MAX][2];
@@ -271,14 +228,11 @@ static void run_command(char *buf) {
       else printf("%s\n", r == MOVE_NOT_HOMED ? "Home X and Y first (h)." :
                           r == MOVE_BUSY ? "Busy or faulted." : "Bad path (coordinates 0..4096).");
     } break;
-    case 'z':
-      if (!USE_Z_AXIS) { printf(Z_DISABLED_MSG); break; }
-      if (!*arg) { printf("z <coord>, 0 = down .. 4096 = up\n"); break; }
-      start_move(-1, -1, rail_clamp((int32_t)atol(arg), 0, RAIL_COORD_MAX));
-      break;
     case 'k': {
       int a = axis_from_char(arg[0]);
-      if (a >= 0) arg = skip_spaces(arg + 1); else a = AXIS_X;
+      if (a >= 0) arg = skip_spaces(arg + 1);
+      else if (*arg && (*arg < '0' || *arg > '9')) { printf("k [x|y] <n>\n"); break; }
+      else a = AXIS_X;
       long n = atol(arg);
       int32_t steps = (int32_t)(n > 0 ? n : 8);
       portENTER_CRITICAL(&motionMux);
@@ -295,7 +249,7 @@ static void run_command(char *buf) {
     case 'p': {
       int a = axis_from_char(arg[0]);
       if (a >= 0) arg++; else a = AXIS_X;
-      if (arg[0] != '0' && arg[0] != '1') { printf("px0 = press X MIN, px1 = press X MAX (also py.., pz..)\n"); break; }
+      if (arg[0] != '0' && arg[0] != '1') { printf("px0 = press X MIN, px1 = press X MAX (also py0, py1)\n"); break; }
       uint32_t until = millis32() + VIRT_PRESS_MS;
       if (arg[0] == '1') virtMaxUntil[a] = until; else virtMinUntil[a] = until;
     } break;
@@ -340,7 +294,7 @@ static void report_task(void *arg) {
     uint32_t now = millis32();
 
     // Backup e-stop check from this core, in case the motion timer is starved
-    if (kp_read().estop) raise_estop();
+    if (estop_pressed()) raise_estop();
 
     // One consistent snapshot of the controller
     portENTER_CRITICAL(&motionMux);
@@ -379,16 +333,16 @@ static void report_task(void *arg) {
     if (statusStream && now - tStat >= STATUS_PERIOD_MS) {
       tStat = now;
       motion_inputs_t in = lastInputs;
-      printf("@S mode=%s axis=%c phase=%s pos=%ld,%ld,%ld steps=%ld,%ld,%ld span=%ld,%ld,%ld "
-             "homed=%d,%d,%d estop=%d min=%d,%d,%d max=%d,%d,%d keep=%d zon=%d path=%d/%d fault=%s\n",
+      printf("@S mode=%s axis=%c phase=%s pos=%ld,%ld steps=%ld,%ld span=%ld,%ld "
+             "homed=%d,%d estop=%d min=%d,%d max=%d,%d keep=%d path=%d/%d fault=%s\n",
              motion_mode_name(s.mode), motion_axis_name(motion_homing_axis(&s)),
              s.homePhase == HOME_SEEK_MIN ? "MIN" : "MAX",
-             coord[0], coord[1], coord[2],
-             (long)s.ax[0].pos, (long)s.ax[1].pos, (long)s.ax[2].pos,
-             (long)s.ax[0].span, (long)s.ax[1].span, (long)s.ax[2].span,
-             (int)s.ax[0].homed, (int)s.ax[1].homed, (int)s.ax[2].homed,
-             (int)in.estop, (int)in.limMin[0], (int)in.limMin[1], (int)in.limMin[2],
-             (int)in.limMax[0], (int)in.limMax[1], (int)in.limMax[2], (int)keep, USE_Z_AXIS, s.pathIdx, s.pathLen, ft);
+             coord[0], coord[1],
+             (long)s.ax[0].pos, (long)s.ax[1].pos,
+             (long)s.ax[0].span, (long)s.ax[1].span,
+             (int)s.ax[0].homed, (int)s.ax[1].homed,
+             (int)in.estop, (int)in.limMin[0], (int)in.limMin[1],
+             (int)in.limMax[0], (int)in.limMax[1], (int)keep, s.pathIdx, s.pathLen, ft);
     }
 
     vTaskDelay(pdMS_TO_TICKS(20));            // 50 Hz
@@ -405,25 +359,12 @@ void app_main(void) {
   ESP_ERROR_CHECK(gpio_config(&out));
   for (int a = 0; a < MOTION_AXES; a++) coils_off(a);
 
-  // Keypad columns C1 / C2 (internal pull-ups)
+  // Keypad C1 (E-stop), internal pull-up
   gpio_config_t in = {
-    .pin_bit_mask = (1ULL << PIN_KP_C1) | (1ULL << PIN_KP_C2),
+    .pin_bit_mask = 1ULL << PIN_KP_C1,
     .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE,
   };
   ESP_ERROR_CHECK(gpio_config(&in));
-#if USE_YZ_KEYS
-  gpio_config_t in34 = {                     // input-only pins: external 10k pull-ups
-    .pin_bit_mask = (1ULL << PIN_KP_C3) | (USE_Z_AXIS ? (1ULL << PIN_KP_C4) : 0), .mode = GPIO_MODE_INPUT,
-  };
-  ESP_ERROR_CHECK(gpio_config(&in34));
-#endif
-  // Keypad row 1: open-drain so it can never drive high into the GND row through a key pair
-  gpio_set_level(PIN_KP_R1, 1);              // released before the pin becomes an output
-  gpio_config_t row = {
-    .pin_bit_mask = 1ULL << PIN_KP_R1, .mode = GPIO_MODE_INPUT_OUTPUT_OD,
-    .pull_up_en = GPIO_PULLUP_ENABLE,
-  };
-  ESP_ERROR_CHECK(gpio_config(&row));
 
   motion_config_t cfg = { .vmax = VMAX, .amax = AMAX, .homeSpeed = HOME_SPEED,
                           .homeMaxSteps = HOME_MAX_STEPS, .skipThreshold = SKIP_THRESHOLD,
@@ -443,7 +384,6 @@ void app_main(void) {
   xTaskCreatePinnedToCore(console_task, "console", 4096, NULL, 3, NULL, 1);
 
   print_help();
-  printf("Z axis %s. Y/Z limit keys %s.\n", USE_Z_AXIS ? "on" : "OFF (USE_Z_AXIS 0)",
-         USE_YZ_KEYS ? "on (# 3, D A)" : "OFF: use py0/py1 (pz0/pz1) or the web page");
-  printf("Start with: h  (%sX: 0 then 1, Y: # then 3)\n", USE_Z_AXIS ? "Z: D then A, " : "");
+  printf("Keypad: * = E-stop. Limits: px0/px1, py0/py1 or the web page.\n");
+  printf("Start with: h  (X: px0 then px1, Y: py0 then py1)\n");
 }

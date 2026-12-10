@@ -1,18 +1,17 @@
 /*
-  motion.h - 3-axis motion controller (X, Y = carriage, Z = attachment up/down).
+  motion.h - 2-axis motion controller (X, Y carriage).
   Hardware-independent: the only hardware call is the step callback, so the
   whole controller is tested on the PC by test/test_motion.c. main.c calls
-  motion_tick() from its 1 kHz timer with the keypad inputs.
+  motion_tick() from its 1 kHz timer with the E-stop and limit inputs.
 
   - Moves: one S-curve profile (sine-shaped acceleration) along the longest
-    axis; the other axes follow in proportion, so X/Y moves are straight lines.
+    axis; the other axis follows in proportion, so X/Y moves are straight lines.
     No motor exceeds vmax.
-  - Homing: one axis at a time, from a queue (e.g. Z, X, Y). Each axis is
+  - Homing: one axis at a time, from a queue (e.g. X, Y). Each axis is
     two-ended (rail.h): toward MIN until MIN is pressed (step 0), then toward
-    MAX until MAX is pressed (step count = rail span). Z: MIN = down, MAX = up,
-    so after homing the attachment is raised. When the whole queue is done,
-    X and Y (if they were in it) drive back to coordinate 0 with a normal move
-    (cfg.homeReturn), so 0,0 is the starting position; Z stays raised.
+    MAX until MAX is pressed (step count = rail span). When the whole queue is
+    done, the homed axes drive back to coordinate 0 with a normal move
+    (cfg.homeReturn), so 0,0 is the starting position.
   - Paths: a list of up to MOTION_PATH_MAX X/Y waypoints, driven one straight
     S-curve move after another (each corner stops). The web page plans them
     with A* around blocked cells (web-control/gantry.js).
@@ -32,8 +31,8 @@
 #include <stdint.h>
 #include "rail.h"
 
-#define MOTION_AXES 3
-enum { AXIS_X, AXIS_Y, AXIS_Z };
+#define MOTION_AXES 2
+enum { AXIS_X, AXIS_Y };
 
 typedef enum { MM_IDLE, MM_HOMING, MM_MOVE, MM_FAULT } motion_mode_t;
 typedef enum { MF_NONE, MF_ESTOP, MF_LIMIT, MF_SKIP, MF_HOME_TIMEOUT, MF_RAIL_SHORT } motion_fault_t;
@@ -48,7 +47,7 @@ static inline uint8_t stepper_phase_next(uint8_t idx, int dir, bool reverse) {
   return (uint8_t)((idx + (fwd ? 1 : 7)) & 7);
 }
 
-static inline char motion_axis_name(int a) { return a >= 0 && a < MOTION_AXES ? "XYZ"[a] : '-'; }
+static inline char motion_axis_name(int a) { return a >= 0 && a < MOTION_AXES ? "XY"[a] : '-'; }
 static inline const char *motion_mode_name(motion_mode_t m) {
   switch (m) { case MM_IDLE: return "IDLE"; case MM_HOMING: return "HOME";
                case MM_MOVE: return "MOVE"; case MM_FAULT: return "FAULT"; }
@@ -101,7 +100,7 @@ typedef struct {
   float   vmax, amax, homeSpeed;     // steps/s, steps/s^2, steps/s
   int32_t homeMaxSteps;              // homing gives up after this many steps per end; <= 0 = never
   int32_t skipThreshold;             // allowed commanded-vs-encoder error
-  bool    homeReturn;                // after homing, drive X / Y back to coordinate 0
+  bool    homeReturn;                // after homing, drive the homed axes back to coordinate 0
 } motion_config_t;
 
 typedef struct {
@@ -197,7 +196,7 @@ static inline void motion_begin_move(motion_t *m, const int32_t coord[MOTION_AXE
 }
 
 static inline void motion_begin_path_point(motion_t *m) {   // starts waypoint pathIdx
-  int32_t c[MOTION_AXES] = { m->pathPts[m->pathIdx][0], m->pathPts[m->pathIdx][1], -1 };
+  int32_t c[MOTION_AXES] = { m->pathPts[m->pathIdx][0], m->pathPts[m->pathIdx][1] };
   m->pathIdx++;
   motion_begin_move(m, c);
 }
@@ -249,11 +248,9 @@ static inline void motion_tick(motion_t *m, const motion_inputs_t *in, float dt)
         if (++m->homeQIdx < m->homeQLen) { motion_home_next_axis(m); break; }
         m->mode = MM_IDLE;
         if (m->cfg.homeReturn) {             // back to 0,0: the starting position
-          int32_t c[MOTION_AXES] = { -1, -1, -1 };
-          bool any = false;
-          for (int i = 0; i < m->homeQLen; i++)
-            if (m->homeQueue[i] != AXIS_Z) { c[m->homeQueue[i]] = 0; any = true; }
-          if (any) motion_begin_move(m, c);
+          int32_t c[MOTION_AXES] = { -1, -1 };
+          for (int i = 0; i < m->homeQLen; i++) c[m->homeQueue[i]] = 0;
+          motion_begin_move(m, c);
         }
         break;
       }

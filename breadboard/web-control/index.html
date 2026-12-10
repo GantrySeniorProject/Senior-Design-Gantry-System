@@ -34,8 +34,7 @@
     font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
   main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 40px; }
-  /* X/Y panel on the left, Z bar on its own on the right */
-  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 168px; gap: 16px; align-items: stretch; margin-top: 16px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: stretch; margin-top: 16px; }
   .layout > .panel { margin-top: 0; }
   header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; }
   h1 { font-size: 20px; margin: 0; }
@@ -118,37 +117,6 @@
   .marker[hidden] { display: none; }
   .axis-label { color: var(--muted); font-size: 12px; margin-top: 4px; text-align: center; }
 
-  /* ---- Z bar (separate panel) ---- */
-  .zbar { display: flex; flex-direction: column; gap: 6px; padding: 16px 14px 16px 22px; }
-  .zbar h2 { font-size: 16px; margin: 0; }
-  .zbar .sub { font-size: 12px; color: var(--muted); margin: -4px 0 4px; }
-  .zbar button.ctl { width: 100%; min-width: 0; margin-top: 6px; }
-  .zoff { font-size: 12px; margin: 0 0 4px; padding: 6px 8px; border-radius: 6px; background: var(--box); color: var(--warn); }
-  .zbar.off .zend, .zbar.off .ztrack, .zbar.off dl.zread { opacity: .35; }
-  dl.zread { margin: 6px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; font-size: 13px; }
-  dl.zread dt { color: var(--muted); }
-  dl.zread dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
-  .zend {
-    width: 100%; text-align: center; font-size: 11px; font-weight: 700; color: var(--muted);
-    background: var(--end); border-radius: 6px; padding: 2px 0; border: 2px solid transparent;
-  }
-  .zend.pressed { border-color: var(--warn); color: var(--warn); }
-  .ztrack { position: relative; flex: 1; width: 100%; min-height: 320px; }
-  .zlevels { position: absolute; inset: 0; display: grid; grid-template-rows: repeat(9, minmax(0, 1fr)); gap: 3px; }
-  .zbtn {
-    border: 1px solid var(--line); border-radius: 6px; background: var(--box); color: var(--muted);
-    font: inherit; font-size: 11px; cursor: pointer; padding: 0; font-variant-numeric: tabular-nums;
-  }
-  .zbtn:hover:enabled { background: var(--box-hover); }
-  .zbtn:disabled { cursor: default; }
-  .zbtn.here { border-color: var(--carriage); color: var(--text); font-weight: 700; }
-  /* notch on the left edge of the track: where Z really is */
-  .zmarker {
-    position: absolute; left: -9px; width: 7px; height: 14px; margin-top: -7px; border-radius: 3px;
-    background: var(--carriage); pointer-events: none; transition: top .06s linear;
-  }
-  .zmarker[hidden] { display: none; }
-
   /* ---- Readout ---- */
   table.axes { border-collapse: collapse; margin-top: 16px; width: 100%; font-variant-numeric: tabular-nums; }
   table.axes th, table.axes td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); }
@@ -222,8 +190,6 @@
 
   @media (max-width: 640px) {
     .panel { padding: 14px; }
-    .layout { grid-template-columns: 1fr; }          /* Z bar goes under the X/Y panel */
-    .ztrack { min-height: 280px; }
     .yticks, .xticks { font-size: 9px; }
     .seg button, .tbtn { padding: 6px 8px; }
     button.ctl { flex: 1 1 40%; min-width: 0; padding: 12px 8px; }
@@ -306,33 +272,15 @@
       <button class="ctl" data-btn="resetkeep" hidden>RESET (keep home)</button>
     </div>
     <p class="small">
-      HOME ALL homes X, then Y (with the Z axis enabled, Z goes first so it ends raised). While an axis homes, MIN and MAX
-      mark its ends, like its keypad keys: X <b>0</b> / <b>1</b>, Y <b>#</b> / <b>3</b>, Z <b>D</b> / <b>A</b>.
+      HOME ALL homes X, then Y. While an axis homes, MIN and MAX mark its ends (they stand in for the limit
+      switches; the keypad only has the E-stop, <b>*</b>).
       Once homed (it ends at 0,0), click a cell: A* (Manhattan) finds the shortest way around blocked cells with
       the fewest turns, shown dashed; GO drives it, stopping only at corners. <b>Block cells</b> marks where items
-      are (click or drag; blocked cells carry over between grid sizes). The Z bar raises or lowers the attachment.
+      are (click or drag; blocked cells carry over between grid sizes).
       Esc is E-STOP. After an E-stop, RESET (keep home) skips re-homing if nothing moved.
     </p>
   </section>
 
-  <aside class="panel zbar" id="zbar" aria-label="Z axis">
-    <h2>Z axis</h2>
-    <p class="sub">Attachment up / down</p>
-    <p class="zoff" id="zOffNote" hidden>Disabled in the firmware (<code>USE_Z_AXIS 0</code>). Only X and Y are homed and moved.</p>
-    <div class="zend" id="zMax">UP · MAX (A)</div>
-    <div class="ztrack">
-      <div class="zlevels" id="zlevels"></div>
-      <div class="zmarker" id="zmarker" hidden></div>
-    </div>
-    <div class="zend" id="zMin">DOWN · MIN (D)</div>
-    <dl class="zread">
-      <dt>Position</dt><dd id="zPos">–</dd>
-      <dt>Steps</dt><dd id="zSteps">–</dd>
-      <dt>Rail</dt><dd id="zSpan">–</dd>
-      <dt>Homed</dt><dd id="zHomed">–</dd>
-    </dl>
-    <button class="ctl" data-btn="home:Z">HOME Z</button>
-  </aside>
   </div>
 
   <section class="panel alarm" id="alarmPanel" aria-label="E-stop sound">
@@ -408,7 +356,7 @@ let planError = "";
 let running = null;       // path sent with GO: { pts: [[x,y], ...] } drawn while it runs
 let planKey = "";
 
-// ---- Build the grid (row 0 at the top = highest Y) and the Z column --------
+// ---- Build the grid (row 0 at the top = highest Y) ------------------------
 let cellEls = [];
 function buildGrid() {
   const host = $("cells");
@@ -532,17 +480,7 @@ $("goBtn").addEventListener("click", () => {
 });
 $("cancelBtn").addEventListener("click", () => { plan = null; planError = ""; render(); });
 
-for (let row = 0; row < G.Z_LEVELS; row++) {
-  const i = G.Z_LEVELS - 1 - row;        // top = up (4096)
-  const b = document.createElement("button");
-  b.className = "zbtn";
-  b.dataset.btn = "z:" + i;
-  b.textContent = G.zCoord(i);
-  b.title = "Move Z to " + G.zCoord(i);
-  $("zlevels").appendChild(b);
-}
-
-const XY = ["X", "Y"];                    // the table; Z has its own bar
+const XY = G.AXES;                        // the X/Y table
 const rows = XY.map((a) => {
   const tr = document.createElement("tr");
   tr.innerHTML = "<td><b>" + a + "</b></td><td></td><td></td><td></td><td></td>" +
@@ -599,25 +537,17 @@ function render() {
   const cx = st ? G.cellSteps(gridN, st.span[0]) : null, cy = st ? G.cellSteps(gridN, st.span[1]) : null;
   $("cellSize").textContent = cx && cy ? "cell ≈ " + cx.toFixed(0) + " × " + cy.toFixed(0) + " steps" : "";
 
-  // Carriage marker on the grid (where X and Y really are) and on the Z track
+  // Carriage marker on the grid (where X and Y really are)
   const fx = st ? G.gridFraction(st.pos[0]) : null;
   const fy = st ? G.gridFraction(st.pos[1]) : null;
   const m = $("marker");
   m.hidden = fx === null || fy === null;
   if (!m.hidden) { m.style.left = (fx * 100) + "%"; m.style.top = ((1 - fy) * 100) + "%"; }
-  const fz = st ? G.markerFraction(st.pos[2], G.Z_LEVELS) : null;
-  const zm = $("zmarker");
-  zm.hidden = fz === null;
-  if (!zm.hidden) zm.style.top = ((1 - fz) * 100) + "%";
-  const zHere = st ? G.zIndex(st.pos[2]) : -1;
-  document.querySelectorAll(".zbtn").forEach((b) => b.classList.toggle("here", b.dataset.btn === "z:" + zHere));
 
-  // Limit switches: plate edges for X/Y, ends of the Z track
+  // Limit switches: plate edges
   const p = $("plate");
   p.classList.toggle("xmin", !!(st && st.min[0])); p.classList.toggle("xmax", !!(st && st.max[0]));
   p.classList.toggle("ymin", !!(st && st.min[1])); p.classList.toggle("ymax", !!(st && st.max[1]));
-  $("zMin").classList.toggle("pressed", !!(st && st.min[2]));
-  $("zMax").classList.toggle("pressed", !!(st && st.max[2]));
 
   // Buttons
   document.querySelectorAll("[data-btn]").forEach((el) => {
@@ -631,15 +561,7 @@ function render() {
   $("minBtn").textContent = homingAxis ? homingAxis + " MIN" : "MIN";
   $("maxBtn").textContent = homingAxis ? homingAxis + " MAX" : "MAX";
 
-  // Z bar readout (dimmed when the firmware has the Z axis off)
-  const zOff = !!(st && st.zOn === false);
-  $("zbar").classList.toggle("off", zOff);
-  $("zOffNote").hidden = !zOff;
   const homedText = (i) => st ? (st.homed[i] ? "yes" : (homingAxis === G.AXES[i] ? "homing " + st.phase : "no")) : "–";
-  $("zPos").textContent = st && st.pos[2] >= 0 ? st.pos[2] : "–";
-  $("zSteps").textContent = st ? st.steps[2] : "–";
-  $("zSpan").textContent = st && st.span[2] > 0 ? st.span[2] : "–";
-  $("zHomed").textContent = homedText(2);
 
   // X/Y table
   XY.forEach((a, i) => {

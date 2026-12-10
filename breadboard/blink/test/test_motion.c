@@ -1,5 +1,5 @@
 /*
-  test_motion.c - PC test for main/motion.h (3-axis controller).
+  test_motion.c - PC test for main/motion.h (2-axis X/Y controller).
   Build and run from breadboard/blink:
     gcc -Wall -Wextra -Werror -std=c11 -I main test/test_motion.c -o test_motion -lm && ./test_motion
 
@@ -40,7 +40,7 @@ static void sim_step(void *ctx, int a, int dir) {
   s->abs[a] += dir; s->hwSteps[a]++; s->stepsThisTick[a]++;
 }
 
-static void sim_init(sim_t *s, motion_t *m, const int32_t start[3], const int32_t minAt[3], const int32_t maxAt[3]) {
+static void sim_init(sim_t *s, motion_t *m, const int32_t start[MOTION_AXES], const int32_t minAt[MOTION_AXES], const int32_t maxAt[MOTION_AXES]) {
   memset(s, 0, sizeof *s);
   s->m = m;
   memcpy(s->abs, start, sizeof s->abs); memcpy(s->minAt, minAt, sizeof s->minAt); memcpy(s->maxAt, maxAt, sizeof s->maxAt);
@@ -71,12 +71,13 @@ static int run_while(sim_t *s, motion_mode_t mode, int limit) {
   return n;
 }
 
-static const int32_t RAIL_MIN[3] = { 0, 0, 0 };
-static const int32_t RAIL_MAX[3] = { 2900, 2100, 1500 };   // X, Y, Z switch positions
-static const int ALL[3] = { AXIS_Z, AXIS_X, AXIS_Y };
+static const int32_t RAIL_MIN[MOTION_AXES] = { 0, 0 };
+static const int32_t RAIL_MAX[MOTION_AXES] = { 2900, 2100 };   // X, Y switch positions
+static const int32_t START[MOTION_AXES] = { 1000, 700 };
+static const int ALL[MOTION_AXES] = { AXIS_X, AXIS_Y };
 
-static void home_all(sim_t *s, motion_t *m) {   // homes Z, X, Y; X / Y then drive back to 0,0
-  CHECK(motion_start_homing(m, ALL, 3), "start homing");
+static void home_all(sim_t *s, motion_t *m) {   // homes X, Y; then drives back to 0,0
+  CHECK(motion_start_homing(m, ALL, 2), "start homing");
   run_while(s, MM_HOMING, 200000);
   run_while(s, MM_MOVE, 100000);
 }
@@ -119,39 +120,39 @@ static void test_profile(void) {
 }
 
 static void test_names(void) {
-  CHECK(motion_axis_name(AXIS_X) == 'X' && motion_axis_name(AXIS_Z) == 'Z' && motion_axis_name(-1) == '-', "axis names");
+  CHECK(motion_axis_name(AXIS_X) == 'X' && motion_axis_name(AXIS_Y) == 'Y' && motion_axis_name(2) == '-' && motion_axis_name(-1) == '-', "axis names");
   CHECK(!strcmp(motion_mode_name(MM_HOMING), "HOME") && !strcmp(motion_mode_name(MM_FAULT), "FAULT"), "mode names");
   CHECK(!strcmp(motion_fault_name(MF_HOME_TIMEOUT), "HOME TIMEOUT") && !strcmp(motion_fault_name(MF_NONE), "NONE"), "fault names");
 }
 
 static void test_homing_all(void) {
   motion_t m; sim_t s;
-  const int32_t start[3] = { 1000, 700, 400 };
+  const int32_t *start = START;
   sim_init(&s, &m, start, RAIL_MIN, RAIL_MAX);
   CHECK(motion_coord(&m, AXIS_X) == -1, "unhomed coord is -1");
 
-  int32_t c[3] = { 100, 100, -1 };
+  int32_t c[MOTION_AXES] = { 100, 100 };
   CHECK(motion_start_move(&m, c) == MOVE_NOT_HOMED, "move refused before homing");
 
-  CHECK(motion_start_homing(&m, ALL, 3), "start homing all");
-  CHECK(!motion_start_homing(&m, ALL, 3), "can't restart homing while homing");
+  CHECK(motion_start_homing(&m, ALL, 2), "start homing all");
+  CHECK(!motion_start_homing(&m, ALL, 2), "can't restart homing while homing");
   CHECK(motion_start_move(&m, c) == MOVE_BUSY, "move refused while homing");
 
-  // Order: Z first, and only the homing axis moves
-  int order[3], nOrder = 0, lastAxis = -1;
-  int32_t before[3];
+  // Order: X first, and only the homing axis moves
+  int order[MOTION_AXES + 1], nOrder = 0, lastAxis = -1;
+  int32_t before[MOTION_AXES];
   while (m.mode == MM_HOMING) {
     int a = motion_homing_axis(&m);
-    if (a != lastAxis) { order[nOrder++] = a; lastAxis = a; }
+    if (a != lastAxis && nOrder <= MOTION_AXES) { order[nOrder++] = a; lastAxis = a; }
     memcpy(before, s.abs, sizeof before);
     sim_tick(&s);
-    for (int o = 0; o < 3; o++) if (o != a) CHECK(s.abs[o] == before[o], "axis %d moved while %d homes", o, a);
+    for (int o = 0; o < MOTION_AXES; o++) if (o != a) CHECK(s.abs[o] == before[o], "axis %d moved while %d homes", o, a);
   }
-  CHECK(nOrder == 3 && order[0] == AXIS_Z && order[1] == AXIS_X && order[2] == AXIS_Y, "homing order Z, X, Y");
+  CHECK(nOrder == 2 && order[0] == AXIS_X && order[1] == AXIS_Y, "homing order X, Y");
   // Right when the last MAX is found: every axis sits on its MAX switch, and the
   // drive back to 0,0 has just been planned
   CHECK(m.mode == MM_MOVE && m.fault == MF_NONE, "return move after homing (mode %d fault %d)", m.mode, m.fault);
-  for (int a = 0; a < 3; a++) {
+  for (int a = 0; a < MOTION_AXES; a++) {
     CHECK(m.ax[a].homed, "axis %d homed", a);
     CHECK(m.ax[a].span == RAIL_MAX[a] - RAIL_MIN[a], "axis %d span %ld", a, (long)m.ax[a].span);
     CHECK(s.abs[a] == RAIL_MAX[a] && m.ax[a].pos == m.ax[a].span, "axis %d found its MAX switch", a);
@@ -163,14 +164,13 @@ static void test_homing_all(void) {
   CHECK(m.mode == MM_IDLE && m.fault == MF_NONE, "idle at the start position");
   CHECK(s.abs[AXIS_X] == 0 && s.abs[AXIS_Y] == 0 && motion_coord(&m, AXIS_X) == 0 && motion_coord(&m, AXIS_Y) == 0,
         "homing ends at X,Y = 0,0 (at %ld,%ld)", (long)s.abs[AXIS_X], (long)s.abs[AXIS_Y]);
-  CHECK(s.abs[AXIS_Z] == RAIL_MAX[AXIS_Z] && motion_coord(&m, AXIS_Z) == RAIL_COORD_MAX, "Z stays raised");
-  for (int a = 0; a < 3; a++) CHECK(m.ax[a].enc == m.ax[a].pos && m.ax[a].homed, "axis %d encoder agrees, still homed", a);
+  for (int a = 0; a < MOTION_AXES; a++) CHECK(m.ax[a].enc == m.ax[a].pos && m.ax[a].homed, "axis %d encoder agrees, still homed", a);
 
   // Without homeReturn the axes stay at their MAX ends
   motion_t m2; sim_t s2;
   sim_init(&s2, &m2, start, RAIL_MIN, RAIL_MAX);
   m2.cfg.homeReturn = false;
-  motion_start_homing(&m2, ALL, 3);
+  motion_start_homing(&m2, ALL, 2);
   run_while(&s2, MM_HOMING, 200000);
   CHECK(m2.mode == MM_IDLE && s2.abs[AXIS_X] == RAIL_MAX[AXIS_X] && s2.abs[AXIS_Y] == RAIL_MAX[AXIS_Y],
         "homeReturn off: idle at the MAX ends");
@@ -178,45 +178,46 @@ static void test_homing_all(void) {
 
 static void test_home_one_axis(void) {
   motion_t m; sim_t s;
-  const int32_t start[3] = { 1000, 700, 400 };
+  const int32_t *start = START;
   sim_init(&s, &m, start, RAIL_MIN, RAIL_MAX);
   int y = AXIS_Y;
   CHECK(motion_start_homing(&m, &y, 1), "home Y only");
   run_while(&s, MM_HOMING, 100000);
   run_while(&s, MM_MOVE, 100000);
-  CHECK(m.ax[AXIS_Y].homed && !m.ax[AXIS_X].homed && !m.ax[AXIS_Z].homed, "only Y homed");
+  CHECK(m.ax[AXIS_Y].homed && !m.ax[AXIS_X].homed, "only Y homed");
   CHECK(s.abs[AXIS_Y] == 0 && m.mode == MM_IDLE, "h y: Y returns to 0");
-  CHECK(s.abs[AXIS_X] == 1000 && s.abs[AXIS_Z] == 400, "X and Z didn't move");
-  int32_t c[3] = { -1, -1, 2048 };
-  CHECK(motion_start_move(&m, c) == MOVE_NOT_HOMED, "Z move refused, Z not homed");
-  int32_t cy[3] = { -1, 0, -1 };
+  CHECK(s.abs[AXIS_X] == 1000, "X didn't move");
+  int32_t c[MOTION_AXES] = { 2048, -1 };
+  CHECK(motion_start_move(&m, c) == MOVE_NOT_HOMED, "X move refused, X not homed");
+  int32_t cy[MOTION_AXES] = { -1, 0 };
   CHECK(motion_start_move(&m, cy) == MOVE_OK, "Y-only move allowed");
   run_while(&s, MM_MOVE, 100000);
   CHECK(s.abs[AXIS_Y] == 0 && m.mode == MM_IDLE, "Y at 0");
 
   int bad[2] = { AXIS_X, 7 };
   CHECK(!motion_start_homing(&m, bad, 2) && m.mode == MM_IDLE, "bad axis rejected");
-  CHECK(!motion_start_homing(&m, ALL, 0) && !motion_start_homing(&m, ALL, 4), "bad count rejected");
+  const int three[3] = { AXIS_X, AXIS_Y, AXIS_X };
+  CHECK(!motion_start_homing(&m, ALL, 0) && !motion_start_homing(&m, three, 3), "bad count rejected");
 }
 
 // Straight line: every tick, each axis has covered the same fraction of its distance.
-static void check_line_move(sim_t *s, motion_t *m, int32_t cx, int32_t cy, int32_t cz, const char *name) {
-  int32_t c[3] = { cx, cy, cz }, st[3], tg[3];
-  for (int a = 0; a < 3; a++) {
+static void check_line_move(sim_t *s, motion_t *m, int32_t cx, int32_t cy, const char *name) {
+  int32_t c[MOTION_AXES] = { cx, cy }, st[MOTION_AXES], tg[MOTION_AXES];
+  for (int a = 0; a < MOTION_AXES; a++) {
     st[a] = s->abs[a];
     tg[a] = c[a] >= 0 ? rail_coord_to_steps(c[a], m->ax[a].span) : st[a];
   }
   memset(s->maxStepsPerTick, 0, sizeof s->maxStepsPerTick);
   CHECK(motion_start_move(m, c) == MOVE_OK, "%s: start", name);
   int lead = 0;
-  for (int a = 1; a < 3; a++) if (abs(tg[a] - st[a]) > abs(tg[lead] - st[lead])) lead = a;
+  for (int a = 1; a < MOTION_AXES; a++) if (abs(tg[a] - st[a]) > abs(tg[lead] - st[lead])) lead = a;
   float worst = 0;
   int ticks = 0;
   while (m->mode == MM_MOVE && ticks < 100000) {
     sim_tick(s); ticks++;
     if (tg[lead] == st[lead]) continue;
     float f = (float)(s->abs[lead] - st[lead]) / (float)(tg[lead] - st[lead]);
-    for (int a = 0; a < 3; a++) {
+    for (int a = 0; a < MOTION_AXES; a++) {
       float expect = st[a] + f * (float)(tg[a] - st[a]);
       float off = fabsf((float)s->abs[a] - expect);
       if (off > worst) worst = off;
@@ -226,7 +227,7 @@ static void check_line_move(sim_t *s, motion_t *m, int32_t cx, int32_t cy, int32
     }
   }
   CHECK(m->mode == MM_IDLE, "%s: ends idle (mode %d, fault %d)", name, m->mode, m->fault);
-  for (int a = 0; a < 3; a++) {
+  for (int a = 0; a < MOTION_AXES; a++) {
     CHECK(s->abs[a] == tg[a] && m->ax[a].pos == tg[a], "%s: axis %d at %ld, want %ld", name, a, (long)s->abs[a], (long)tg[a]);
     CHECK(s->maxStepsPerTick[a] <= 1, "%s: axis %d made %d steps in one tick", name, a, s->maxStepsPerTick[a]);
   }
@@ -235,28 +236,26 @@ static void check_line_move(sim_t *s, motion_t *m, int32_t cx, int32_t cy, int32
 
 static void test_moves(void) {
   motion_t m; sim_t s;
-  const int32_t start[3] = { 1000, 700, 400 };
+  const int32_t *start = START;
   sim_init(&s, &m, start, RAIL_MIN, RAIL_MAX);
   home_all(&s, &m);
 
-  check_line_move(&s, &m, 0, 0, -1, "diagonal to 0,0");
-  CHECK(s.abs[AXIS_Z] == RAIL_MAX[AXIS_Z], "g leaves Z raised");
-  check_line_move(&s, &m, 4096, 1024, -1, "shallow line");
-  check_line_move(&s, &m, 1000, 4096, -1, "steep line");
-  check_line_move(&s, &m, 1000, 4096, -1, "zero-length move");
-  check_line_move(&s, &m, 2048, 4096, -1, "X only");
-  check_line_move(&s, &m, -1, -1, 0, "Z down");
-  CHECK(s.abs[AXIS_Z] == 0 && motion_coord(&m, AXIS_Z) == 0, "attachment down");
-  check_line_move(&s, &m, 2048, 2048, 2048, "all three");
+  check_line_move(&s, &m, 0, 0, "diagonal to 0,0");
+  check_line_move(&s, &m, 4096, 1024, "shallow line");
+  check_line_move(&s, &m, 1000, 4096, "steep line");
+  check_line_move(&s, &m, 1000, 4096, "zero-length move");
+  check_line_move(&s, &m, 2048, 4096, "X only");
+  check_line_move(&s, &m, -1, 0, "Y only");
+  check_line_move(&s, &m, 2048, 2048, "to the middle");
   CHECK(motion_coord(&m, AXIS_X) == 2048 && s.abs[AXIS_X] == 1450, "X coord 2048 = middle step 1450");
   CHECK(motion_coord(&m, AXIS_Y) == 2048 && s.abs[AXIS_Y] == 1050, "Y coord 2048 = middle step 1050");
 
   // Motion is consistent with the hardware: every commanded step reached the motor
-  for (int a = 0; a < 3; a++) CHECK(m.ax[a].enc == m.ax[a].pos, "axis %d encoder agrees", a);
+  for (int a = 0; a < MOTION_AXES; a++) CHECK(m.ax[a].enc == m.ax[a].pos, "axis %d encoder agrees", a);
   CHECK(!s.stepWhileFault, "no steps while faulted");
 
   // A move takes the S-curve time for its distance at these vmax / amax
-  int32_t to0[3] = { 0, -1, -1 };
+  int32_t to0[MOTION_AXES] = { 0, -1 };
   int32_t dist = s.abs[AXIS_X];
   profile_t pp; profile_plan(&pp, (float)dist, CFG.vmax, CFG.amax);
   motion_start_move(&m, to0);
@@ -268,7 +267,7 @@ static void test_moves(void) {
     CHECK(ticks < (int)(slow.total * 1000.0f) - 200, "faster settings make it faster (%d ms vs %.0f ms)", ticks, slow.total * 1000.0f);
 
   // Stop mid-move: stays put and is idle
-  int32_t toMax[3] = { 4096, 4096, -1 };
+  int32_t toMax[MOTION_AXES] = { 4096, 4096 };
   motion_start_move(&m, toMax);
   for (int i = 0; i < 800; i++) sim_tick(&s);
   motion_stop(&m);
@@ -280,14 +279,14 @@ static void test_moves(void) {
 
 static void test_limit_and_skip(void) {
   motion_t m; sim_t s;
-  const int32_t start[3] = { 1000, 700, 400 };
+  const int32_t *start = START;
   sim_init(&s, &m, start, RAIL_MIN, RAIL_MAX);
   home_all(&s, &m);
 
   // Y MAX switch pressed early while moving toward it -> LIMIT Y, everything stops
-  int32_t c[3] = { 0, 0, -1 };
-  check_line_move(&s, &m, 0, 0, -1, "back to 0,0");
-  int32_t up[3] = { 4096, 4096, -1 };
+  int32_t c[MOTION_AXES] = { 0, 0 };
+  check_line_move(&s, &m, 0, 0, "back to 0,0");
+  int32_t up[MOTION_AXES] = { 4096, 4096 };
   CHECK(motion_start_move(&m, up) == MOVE_OK, "move up");
   for (int i = 0; i < 1000; i++) sim_tick(&s);
   s.forceMax[AXIS_Y] = true;
@@ -295,44 +294,45 @@ static void test_limit_and_skip(void) {
   for (int i = 0; i < 50 && m.mode == MM_MOVE; i++) sim_tick(&s);   // faults on Y's next step
   CHECK(s.abs[AXIS_Y] == y0, "Y never stepped into the pressed MAX switch");
   CHECK(m.mode == MM_FAULT && m.fault == MF_LIMIT && m.faultAxis == AXIS_Y, "LIMIT Y (fault %d axis %d)", m.fault, m.faultAxis);
-  CHECK(!m.ax[0].homed && !m.ax[1].homed && !m.ax[2].homed, "every axis loses homing");
-  int32_t frozen[3]; memcpy(frozen, s.abs, sizeof frozen);
+  CHECK(!m.ax[0].homed && !m.ax[1].homed, "every axis loses homing");
+  int32_t frozen[MOTION_AXES]; memcpy(frozen, s.abs, sizeof frozen);
   s.forceMax[AXIS_Y] = false;
   for (int i = 0; i < 500; i++) sim_tick(&s);
   CHECK(!memcmp(frozen, s.abs, sizeof frozen), "nothing moves while faulted");
   CHECK(motion_keep_check(&m) == KEEP_NOT_ESTOP, "LIMIT can't keep homing");
   CHECK(motion_reset(&m, true) == KEEP_NOT_ESTOP && m.mode == MM_FAULT, "r k refused after LIMIT");
   CHECK(motion_start_move(&m, c) == MOVE_BUSY, "no moves while faulted");
-  CHECK(!motion_start_homing(&m, ALL, 3), "no homing while faulted");
+  CHECK(!motion_start_homing(&m, ALL, 2), "no homing while faulted");
   CHECK(motion_reset(&m, false) == KEEP_OK && m.mode == MM_IDLE && m.fault == MF_NONE, "r clears it");
   CHECK(motion_start_move(&m, c) == MOVE_NOT_HOMED, "must home again");
 
   // A limit pressed on the side we're NOT moving toward doesn't stop the move
   home_all(&s, &m);
-  check_line_move(&s, &m, 0, 0, -1, "to the MIN corner");
+  check_line_move(&s, &m, 0, 0, "to the MIN corner");
   CHECK(sim_inputs(&s).limMin[AXIS_X] && sim_inputs(&s).limMin[AXIS_Y], "X and Y MIN switches pressed at 0,0");
-  check_line_move(&s, &m, 2048, 1024, -1, "away from pressed MIN switches");
-  // A limit on an axis that isn't moving is ignored too (Z sits on its MAX switch after homing)
-  CHECK(sim_inputs(&s).limMax[AXIS_Z], "Z MAX pressed");
-  check_line_move(&s, &m, 0, 0, -1, "Z MAX held during an X/Y move");
+  check_line_move(&s, &m, 2048, 1024, "away from pressed MIN switches");
+  // A limit on an axis that isn't moving is ignored too
+  s.forceMax[AXIS_X] = true;
+  check_line_move(&s, &m, -1, 3000, "X MAX held during a Y-only move");
+  s.forceMax[AXIS_X] = false;
 
-  // Simulated skip on Z: commanded steps that never reach the motor
-  m.ax[AXIS_Z].skipInject = 8;
-  int32_t zdown[3] = { -1, -1, 0 };
-  CHECK(motion_start_move(&m, zdown) == MOVE_OK, "Z move with skips");
+  // Simulated skip on Y: commanded steps that never reach the motor
+  m.ax[AXIS_Y].skipInject = 8;
+  int32_t ydown[MOTION_AXES] = { -1, 0 };
+  CHECK(motion_start_move(&m, ydown) == MOVE_OK, "Y move with skips");
   run_while(&s, MM_MOVE, 100000);
-  CHECK(m.mode == MM_FAULT && m.fault == MF_SKIP && m.faultAxis == AXIS_Z, "SKIP Z (fault %d axis %d)", m.fault, m.faultAxis);
-  CHECK(abs(m.ax[AXIS_Z].pos - m.ax[AXIS_Z].enc) == CFG.skipThreshold + 1, "faults right after the threshold (err %ld)",
-        (long)(m.ax[AXIS_Z].pos - m.ax[AXIS_Z].enc));
+  CHECK(m.mode == MM_FAULT && m.fault == MF_SKIP && m.faultAxis == AXIS_Y, "SKIP Y (fault %d axis %d)", m.fault, m.faultAxis);
+  CHECK(abs(m.ax[AXIS_Y].pos - m.ax[AXIS_Y].enc) == CFG.skipThreshold + 1, "faults right after the threshold (err %ld)",
+        (long)(m.ax[AXIS_Y].pos - m.ax[AXIS_Y].enc));
   CHECK(motion_keep_check(&m) == KEEP_NOT_ESTOP, "SKIP can't keep homing");
   motion_reset(&m, false);
   for (int i = 0; i < 10; i++) sim_tick(&s);
-  CHECK(m.mode == MM_IDLE && m.ax[AXIS_Z].skipInject == 0, "reset clears the mismatch (no instant re-fault)");
+  CHECK(m.mode == MM_IDLE && m.ax[AXIS_Y].skipInject == 0, "reset clears the mismatch (no instant re-fault)");
 
   // Skips within the threshold are tolerated
   home_all(&s, &m);                                   // X at 0
   m.ax[AXIS_X].skipInject = CFG.skipThreshold;
-  int32_t xMax[3] = { RAIL_COORD_MAX, -1, -1 };
+  int32_t xMax[MOTION_AXES] = { RAIL_COORD_MAX, -1 };
   CHECK(motion_start_move(&m, xMax) == MOVE_OK, "move with 4 skips");
   run_while(&s, MM_MOVE, 100000);
   CHECK(m.mode == MM_IDLE && m.fault == MF_NONE, "4 skips (= threshold) don't fault");
@@ -342,25 +342,25 @@ static void test_limit_and_skip(void) {
 
 static void test_estop_keep(void) {
   motion_t m; sim_t s;
-  const int32_t start[3] = { 1000, 700, 400 };
+  const int32_t *start = START;
   sim_init(&s, &m, start, RAIL_MIN, RAIL_MAX);
   home_all(&s, &m);
 
   // E-stop mid-move
-  int32_t c[3] = { 1000, 3000, 1000 };
+  int32_t c[MOTION_AXES] = { 1000, 3000 };
   motion_start_move(&m, c);
   for (int i = 0; i < 700; i++) sim_tick(&s);
   s.estop = true;
   sim_tick(&s);
   CHECK(m.mode == MM_FAULT && m.fault == MF_ESTOP && m.faultAxis == -1, "E-stop latches");
-  int32_t at[3]; memcpy(at, s.abs, sizeof at);
+  int32_t at[MOTION_AXES]; memcpy(at, s.abs, sizeof at);
   for (int i = 0; i < 300; i++) sim_tick(&s);
   CHECK(!memcmp(at, s.abs, sizeof at), "stopped dead");
   CHECK(motion_keep_check(&m) == KEEP_OK, "keep offered after E-stop on homed axes");
   s.estop = false;
   CHECK(motion_reset(&m, true) == KEEP_OK, "r k accepted");
-  for (int a = 0; a < 3; a++) CHECK(m.ax[a].homed && m.ax[a].pos == at[a], "axis %d keeps homing and position", a);
-  check_line_move(&s, &m, 1000, 3000, 1000, "finish the move after keep");
+  for (int a = 0; a < MOTION_AXES; a++) CHECK(m.ax[a].homed && m.ax[a].pos == at[a], "axis %d keeps homing and position", a);
+  check_line_move(&s, &m, 1000, 3000, "finish the move after keep");
 
   // Encoder moved while stopped (on the gantry: someone pushed the carriage)
   s.estop = true; sim_tick(&s); s.estop = false;
@@ -372,24 +372,24 @@ static void test_estop_keep(void) {
 
   // E-stop while homing the first axis: nothing homed -> no keep
   sim_init(&s, &m, start, RAIL_MIN, RAIL_MAX);
-  motion_start_homing(&m, ALL, 3);
+  motion_start_homing(&m, ALL, 2);
   for (int i = 0; i < 200; i++) sim_tick(&s);
   s.estop = true; sim_tick(&s); s.estop = false;
   CHECK(motion_keep_check(&m) == KEEP_NOT_HOMED, "E-stop during first homing: no keep");
 
-  // E-stop while homing Y after Z and X are done: Z and X kept, Y must re-home
+  // E-stop while homing Y after X is done: X kept, Y must re-home
   sim_init(&s, &m, start, RAIL_MIN, RAIL_MAX);
-  motion_start_homing(&m, ALL, 3);
+  motion_start_homing(&m, ALL, 2);
   while (motion_homing_axis(&m) != AXIS_Y) sim_tick(&s);
   for (int i = 0; i < 300; i++) sim_tick(&s);
   s.estop = true; sim_tick(&s); s.estop = false;
   CHECK(motion_keep_check(&m) == KEEP_OK, "keep offered for the axes already homed");
   CHECK(motion_reset(&m, true) == KEEP_OK, "r k");
-  CHECK(m.ax[AXIS_Z].homed && m.ax[AXIS_X].homed && !m.ax[AXIS_Y].homed, "Z, X kept; Y not homed");
+  CHECK(m.ax[AXIS_X].homed && !m.ax[AXIS_Y].homed, "X kept; Y not homed");
   for (int i = 0; i < 20; i++) sim_tick(&s);
   CHECK(m.mode == MM_IDLE, "no fault after a partial keep");
-  int32_t xz[3] = { 0, -1, 0 }, xy[3] = { 0, 0, -1 };
-  CHECK(motion_start_move(&m, xz) == MOVE_OK, "X/Z move allowed");
+  int32_t xo[MOTION_AXES] = { 0, -1 }, xy[MOTION_AXES] = { 0, 0 };
+  CHECK(motion_start_move(&m, xo) == MOVE_OK, "X move allowed");
   run_while(&s, MM_MOVE, 100000);
   CHECK(motion_start_move(&m, xy) == MOVE_NOT_HOMED, "Y move needs homing");
 
@@ -401,40 +401,11 @@ static void test_estop_keep(void) {
   s.estop = false;
 }
 
-// USE_Z_AXIS 0 in main.c: "h" homes only X then Y. Z must never move or need homing for X/Y.
-static void test_xy_only(void) {
-  motion_t m; sim_t s;
-  const int32_t start[3] = { 1000, 700, 0 };   // Z count and carriage agree (both 0, never homed)
-  const int32_t zMin[3] = { 0, 0, -500 };       // Z off its switch, so nothing about Z is pressed
-  sim_init(&s, &m, start, zMin, RAIL_MAX);
-  const int XY[2] = { AXIS_X, AXIS_Y };
-  CHECK(motion_start_homing(&m, XY, 2), "home X, Y");
-  int order[2], n = 0, last = -1;
-  while (m.mode == MM_HOMING) {
-    int a = motion_homing_axis(&m);
-    if (a != last && n < 2) { order[n++] = a; last = a; }
-    sim_tick(&s);
-  }
-  CHECK(n == 2 && order[0] == AXIS_X && order[1] == AXIS_Y, "order X, Y");
-  run_while(&s, MM_MOVE, 100000);
-  CHECK(s.abs[AXIS_X] == 0 && s.abs[AXIS_Y] == 0, "X, Y back at 0,0");
-  CHECK(m.mode == MM_IDLE && m.ax[AXIS_X].homed && m.ax[AXIS_Y].homed && !m.ax[AXIS_Z].homed, "X, Y homed, Z not");
-  CHECK(s.abs[AXIS_Z] == 0 && s.hwSteps[AXIS_Z] == 0, "Z never stepped");
-  check_line_move(&s, &m, 1024, 3072, -1, "X/Y move without Z homed");
-  int32_t z[3] = { -1, -1, 0 };
-  CHECK(motion_start_move(&m, z) == MOVE_NOT_HOMED, "Z move refused");
-  CHECK(s.hwSteps[AXIS_Z] == 0, "Z still never stepped");
-  // E-stop + keep restores X and Y
-  s.estop = true; sim_tick(&s); s.estop = false;
-  CHECK(motion_reset(&m, true) == KEEP_OK && m.ax[AXIS_X].homed && m.ax[AXIS_Y].homed && !m.ax[AXIS_Z].homed,
-        "keep after E-stop restores X and Y only");
-}
-
 // One path: the carriage must visit every waypoint in order, in straight lines,
 // stopping at each (the S-curve of each segment ends at zero speed).
 static void test_paths(void) {
   motion_t m; sim_t s;
-  const int32_t start[3] = { 1000, 700, 400 };
+  const int32_t *start = START;
   sim_init(&s, &m, start, RAIL_MIN, RAIL_MAX);
   home_all(&s, &m);                                  // at 0,0
   const int32_t L[4][2] = { { 2048, 0 }, { 2048, 2048 }, { 4096, 2048 }, { 4096, 4096 } };   // grid-line path
@@ -460,7 +431,6 @@ static void test_paths(void) {
   CHECK(s.abs[AXIS_X] == 2900 && s.abs[AXIS_Y] == 2100, "ends at the last waypoint (%ld,%ld)",
         (long)s.abs[AXIS_X], (long)s.abs[AXIS_Y]);
   CHECK(visited == 3, "passed through every corner");
-  CHECK(s.abs[AXIS_Z] == RAIL_MAX[AXIS_Z], "Z untouched by a path");
 
   // One point, and a point equal to where we are
   const int32_t one[2][2] = { { 0, 4096 }, { 0, 4096 } };
@@ -511,24 +481,24 @@ static void test_paths(void) {
 static void test_homing_errors(void) {
   motion_t m; sim_t s;
   // X MAX switch only 30 steps past MIN -> RAIL SHORT on X
-  const int32_t start[3] = { 500, 700, 400 };
-  const int32_t minAt[3] = { 490, 0, 0 }, maxShort[3] = { 520, 2100, 1500 };
+  const int32_t start[MOTION_AXES] = { 500, 700 };
+  const int32_t minAt[MOTION_AXES] = { 490, 0 }, maxShort[MOTION_AXES] = { 520, 2100 };
   sim_init(&s, &m, start, minAt, maxShort);
   int x = AXIS_X;
   motion_start_homing(&m, &x, 1);
   run_while(&s, MM_HOMING, 100000);
   CHECK(m.fault == MF_RAIL_SHORT && m.faultAxis == AXIS_X, "RAIL SHORT X (fault %d axis %d)", m.fault, m.faultAxis);
 
-  // Z MIN never reached -> HOME TIMEOUT on Z, first in the queue
-  const int32_t farMin[3] = { 0, 0, -99999 };
+  // X MIN never reached -> HOME TIMEOUT on X, first in the queue
+  const int32_t farMin[MOTION_AXES] = { -99999, 0 };
   sim_init(&s, &m, start, farMin, RAIL_MAX);
-  motion_start_homing(&m, ALL, 3);
+  motion_start_homing(&m, ALL, 2);
   run_while(&s, MM_HOMING, 200000);
-  CHECK(m.fault == MF_HOME_TIMEOUT && m.faultAxis == AXIS_Z, "HOME TIMEOUT Z (fault %d axis %d)", m.fault, m.faultAxis);
-  CHECK(s.abs[AXIS_X] == 500 && s.abs[AXIS_Y] == 700, "X, Y never started");
+  CHECK(m.fault == MF_HOME_TIMEOUT && m.faultAxis == AXIS_X, "HOME TIMEOUT X (fault %d axis %d)", m.fault, m.faultAxis);
+  CHECK(s.abs[AXIS_Y] == 700, "Y never started");
 
   // Start on a MIN switch: found at once
-  const int32_t onMin[3] = { 0, 0, 0 };
+  const int32_t onMin[MOTION_AXES] = { 0, 0 };
   sim_init(&s, &m, onMin, RAIL_MIN, RAIL_MAX);
   home_all(&s, &m);
   CHECK(m.mode == MM_IDLE && m.ax[AXIS_Y].span == RAIL_MAX[AXIS_Y], "homing from the MIN switches");
@@ -548,19 +518,19 @@ static void test_phase_reverse(void) {
 static void test_homing_no_timeout(void) {
   motion_config_t cfg = CFG; cfg.homeMaxSteps = 0;
   motion_t m; sim_t s;
-  // Z MIN 20000 steps away (past the old 3*4096 limit): homes instead of faulting
-  const int32_t start[3] = { 15000, 700, 20000 };
-  const int32_t farMin[3] = { 0, 0, 0 }, maxAt[3] = { 2900, 2100, 1500 };
+  // X MIN 15000 steps away (past the old 3*4096 limit): homes instead of faulting
+  const int32_t start[MOTION_AXES] = { 15000, 700 };
+  const int32_t farMin[MOTION_AXES] = { 0, 0 }, maxAt[MOTION_AXES] = { 2900, 2100 };
   sim_init(&s, &m, start, farMin, maxAt);
   motion_init(&m, &cfg, sim_step, &s);
   home_all(&s, &m);
   CHECK(m.fault == MF_NONE && m.mode == MM_IDLE, "no timeout: fault %d mode %d", m.fault, m.mode);
   for (int a = 0; a < MOTION_AXES; a++)
     CHECK(m.ax[a].homed && m.ax[a].span == maxAt[a], "axis %d homed span %ld", a, (long)m.ax[a].span);
-  CHECK(s.abs[AXIS_X] == 0 && s.abs[AXIS_Y] == 0 && s.abs[AXIS_Z] == maxAt[AXIS_Z], "ends at 0,0, Z raised");
+  CHECK(s.abs[AXIS_X] == 0 && s.abs[AXIS_Y] == 0, "ends at 0,0");
 
   // No switch ever: still homing after 200 s, no fault; x stops it, E-stop faults it
-  const int32_t never[3] = { -9999999, -9999999, -9999999 };
+  const int32_t never[MOTION_AXES] = { -9999999, -9999999 };
   sim_init(&s, &m, start, never, maxAt);
   motion_init(&m, &cfg, sim_step, &s);
   int x = AXIS_X;
@@ -595,7 +565,6 @@ int main(void) {
     test_homing_errors();
     test_homing_no_timeout();
     test_phase_reverse();
-    test_xy_only();
     test_paths();
     printf("vmax %.0f amax %.0f home %.0f: %d failures\n", CFG.vmax, CFG.amax, CFG.homeSpeed, failures - before);
   }

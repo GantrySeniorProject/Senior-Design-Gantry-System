@@ -4,9 +4,7 @@
   "use strict";
 
   const COORD_MAX = 4096;          // matches RAIL_COORD_MAX in main/rail.h
-  const AXES = ["X", "Y", "Z"];
-  const Z_LEVELS = 9;              // Z bar: 0, 512 ... 4096 (0 = down, 4096 = up)
-  const Z_STEP = COORD_MAX / (Z_LEVELS - 1);
+  const AXES = ["X", "Y"];
 
   // X/Y grid: n x n cells covering the whole homed rail, so changing n only changes
   // how big a cell is (span / n steps); no re-homing. Each size splits the previous
@@ -27,12 +25,12 @@
     return !!info && USB_FILTERS.some((f) => f.usbVendorId === info.usbVendorId);
   }
 
-  // "@S mode=IDLE axis=- phase=MIN pos=2048,-1,-1 steps=1450,0,0 span=2900,0,0
-  //  homed=1,0,0 estop=0 min=0,0,0 max=0,0,0 keep=0 zon=1 path=2/5 fault=NONE"
-  // pos/steps/span/homed/min/max are X,Y,Z. axis = axis being homed ("-" if none).
+  // "@S mode=IDLE axis=- phase=MIN pos=2048,-1 steps=1450,0 span=2900,0
+  //  homed=1,0 estop=0 min=0,0 max=0,0 keep=0 path=2/5 fault=NONE"
+  // pos/steps/span/homed/min/max are X,Y. axis = axis being homed ("-" if none).
   // path = waypoints started / total of the running path (0/0 = none).
   // The marker may follow echoed command text on the same line. fault= is last
-  // and may contain spaces ("HOME TIMEOUT Z").
+  // and may contain spaces ("HOME TIMEOUT Y").
   function parseStatus(line) {
     const at = line.indexOf("@S ");
     if (at < 0) return null;
@@ -44,13 +42,13 @@
       const eq = tok.indexOf("=");
       if (eq > 0) f[tok.slice(0, eq)] = tok.slice(eq + 1);
     }
-    const triple = (k) => {
+    const pair = (k) => {
       const parts = (f[k] || "").split(",");
-      if (parts.length !== 3 || !parts.every((p) => /^-?\d+$/.test(p))) return null;
+      if (parts.length !== AXES.length || !parts.every((p) => /^-?\d+$/.test(p))) return null;
       return parts.map((p) => parseInt(p, 10));
     };
-    const pos = triple("pos"), steps = triple("steps"), span = triple("span");
-    const homed = triple("homed"), min = triple("min"), max = triple("max");
+    const pos = pair("pos"), steps = pair("steps"), span = pair("span");
+    const homed = pair("homed"), min = pair("min"), max = pair("max");
     if (!f.mode || !f.phase || !pos || !steps || !span || !homed || !min || !max) return null;
     const pm = /^(\d+)\/(\d+)$/.exec(f.path || "");
     return {
@@ -60,24 +58,9 @@
       homed: homed.map((v) => v === 1), min: min.map((v) => v === 1), max: max.map((v) => v === 1),
       estop: f.estop === "1",
       keep: f.keep === "1",        // "r k" would keep homing (E-stop with homed axes)
-      zOn: f.zon !== "0",          // Z axis enabled in firmware (USE_Z_AXIS); missing = on
       path: pm && +pm[2] > 0 ? { started: +pm[1], total: +pm[2] } : null,
       fault: body.slice(fAt + 6).trim(),
     };
-  }
-
-  // ----------------------------- Z bar --------------------------------------
-  const zCoord = (i) => Math.round(i * Z_STEP);
-  function zIndex(coord) {
-    if (!(coord >= 0)) return -1;  // not homed (-1) or NaN
-    return Math.max(0, Math.min(Z_LEVELS - 1, Math.round(coord / Z_STEP)));
-  }
-  // Where to draw a Z coordinate, as a fraction 0..1 of the track: the levels sit
-  // at the centres of the buttons, so 0 and 4096 are half a button in.
-  function markerFraction(coord, count) {
-    if (!(coord >= 0)) return null;
-    const c = Math.min(coord, COORD_MAX);
-    return (c / COORD_MAX * (count - 1) + 0.5) / count;
   }
 
   // ----------------------------- X/Y grid cells -----------------------------
@@ -367,8 +350,8 @@
   const canPlan = (st) => !!st && st.mode === "IDLE" && st.homed[0] && st.homed[1];
 
   // Command a button sends in a given state, or null when it should be disabled.
-  // button: "estop" | "stop" | "home" | "home:X|Y|Z" | "reset" | "resetkeep" |
-  //         "min" | "max" | "z:<i>". (Grid clicks plan a path: planPath / pathCommand.)
+  // button: "estop" | "stop" | "home" | "home:X|Y" | "reset" | "resetkeep" |
+  //         "min" | "max". (Grid clicks plan a path: planPath / pathCommand.)
   function commandFor(button, st) {
     if (!st) return null;
     const idle = st.mode === "IDLE";
@@ -379,18 +362,13 @@
       case "reset": return st.mode === "FAULT" && !st.estop ? "r" : null;
       case "resetkeep": return st.mode === "FAULT" && !st.estop && st.keep ? "r k" : null;
       case "min":
-      case "max":   // simulated press of the homing axis' limit (like its keypad key)
+      case "max":   // simulated press of the homing axis' limit switch
         return st.mode === "HOME" && st.axis ? "p" + st.axis.toLowerCase() + (button === "max" ? "1" : "0") : null;
     }
-    let m = /^home:([XYZ])$/.exec(button);
-    if (m) return idle && (m[1] !== "Z" || st.zOn !== false) ? "h " + m[1].toLowerCase() : null;
-    m = /^z:(\d+)$/.exec(button);
-    if (m) return idle && st.zOn !== false && st.homed[2] && +m[1] < Z_LEVELS ? "z " + zCoord(+m[1]) : null;
+    const m = /^home:([XY])$/.exec(button);
+    if (m) return idle ? "h " + m[1].toLowerCase() : null;
     return null;
   }
-
-  // Keypad keys for each axis' limits (keypad.h)
-  const KEYS = { X: ["0", "1"], Y: ["#", "3"], Z: ["D", "A"] };
 
   // One-line instruction for what to do next.
   function hint(st) {
@@ -402,22 +380,18 @@
         : "Fault: " + st.fault + ". Press RESET, then HOME.";
     }
     if (st.mode === "HOME" && st.axis) {
-      const a = st.axis, k = KEYS[a], i = AXES.indexOf(a);
+      const a = st.axis, i = AXES.indexOf(a);
       return st.phase === "MIN"
-        ? "Homing " + a + ": moving toward MIN. Press MIN (or keypad " + k[0] + ") at that end."
-        : "Homing " + a + ": measuring, " + st.steps[i] + " steps so far. Press MAX (or keypad " + k[1] + ") at the other end.";
+        ? "Homing " + a + ": moving toward MIN. Press MIN at that end."
+        : "Homing " + a + ": measuring, " + st.steps[i] + " steps so far. Press MAX at the other end.";
     }
     if (st.mode === "MOVE") {
       return st.path ? "Following the path: move " + st.path.started + " of " + st.path.total + "..." : "Moving...";
     }
-    const active = st.zOn === false ? ["X", "Y"] : AXES;   // Z disabled: only X, Y need homing
-    const unhomed = active.filter((a) => !st.homed[AXES.indexOf(a)]);
-    if (unhomed.length === active.length)
-      return "Not homed. Press HOME ALL (" + (st.zOn === false ? "X, then Y" : "Z, then X, then Y") + "); it ends at 0,0.";
+    const unhomed = AXES.filter((a, i) => !st.homed[i]);
+    if (unhomed.length === AXES.length) return "Not homed. Press HOME ALL (X, then Y); it ends at 0,0.";
     if (unhomed.length) return "Not homed yet: " + unhomed.join(", ") + ". Use HOME ALL or that axis' HOME button.";
-    return st.zOn === false
-      ? "Homed. Click a cell to plan a path, then GO. Use Block cells to mark where items are."
-      : "Homed. Click a cell to plan a path, then GO; the Z bar raises / lowers the attachment.";
+    return "Homed. Click a cell to plan a path, then GO. Use Block cells to mark where items are.";
   }
 
   // ----------------------------- E-stop sound --------------------------------
@@ -480,8 +454,8 @@
     }
   }
 
-  root.Gantry = { COORD_MAX, AXES, Z_LEVELS, KEYS, USB_FILTERS, GRID_SIZES, FINE, PATH_MAX,
-                  isEspPort, parseStatus, zCoord, zIndex, markerFraction,
+  root.Gantry = { COORD_MAX, AXES, USB_FILTERS, GRID_SIZES, FINE, PATH_MAX,
+                  isEspPort, parseStatus,
                   cellCenter, cellOf, gridFraction, cellSteps, Obstacles, astar, corners, planPath,
                   pathCommand, formatTrace, canPlan, commandFor, hint, LineBuffer,
                   isEstop, estopStarted, estopEnded, parseYoutubeTime, youtubeId, youtubeError, isAudioFile };

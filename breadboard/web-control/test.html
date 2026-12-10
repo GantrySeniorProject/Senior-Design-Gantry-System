@@ -24,42 +24,37 @@ const rand = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffff
 const randInt = (n) => Math.floor(rand() * n);
 
 // --- parseStatus ---------------------------------------------------------
-const line = "@S mode=IDLE axis=- phase=MAX pos=2048,4096,-1 steps=1450,2100,0 span=2900,2100,0 " +
-             "homed=1,1,0 estop=0 min=0,0,1 max=0,1,0 keep=0 fault=NONE";
+const line = "@S mode=IDLE axis=- phase=MAX pos=2048,4096 steps=1450,2100 span=2900,2100 " +
+             "homed=1,1 estop=0 min=1,0 max=0,1 keep=0 fault=NONE";
 const st = G.parseStatus(line);
-check(st && eq(st, { mode: "IDLE", phase: "MAX", axis: null, pos: [2048, 4096, -1], steps: [1450, 2100, 0],
-                     span: [2900, 2100, 0], homed: [true, true, false], min: [false, false, true],
-                     max: [false, true, false], estop: false, keep: false, zOn: true, path: null, fault: "NONE" }),
+check(st && eq(st, { mode: "IDLE", phase: "MAX", axis: null, pos: [2048, 4096], steps: [1450, 2100],
+                     span: [2900, 2100], homed: [true, true], min: [true, false],
+                     max: [false, true], estop: false, keep: false, path: null, fault: "NONE" }),
       "parse full line: " + JSON.stringify(st));
-const sh = G.parseStatus("@S mode=HOME axis=Z phase=MIN pos=-1,-1,-1 steps=0,0,-120 span=0,0,0 homed=0,0,0 " +
-                         "estop=0 min=0,0,0 max=0,0,0 keep=0 fault=NONE");
-check(sh && sh.axis === "Z" && sh.steps[2] === -120, "homing axis + negative steps");
-const sk = G.parseStatus("@S mode=FAULT axis=- phase=MAX pos=1300,200,4096 steps=910,100,1500 span=2900,2100,1500 " +
-                         "homed=0,0,0 estop=0 min=0,0,0 max=0,0,0 keep=1 fault=ESTOP");
+const sh = G.parseStatus("@S mode=HOME axis=Y phase=MIN pos=-1,-1 steps=0,-120 span=0,0 homed=0,0 " +
+                         "estop=0 min=0,0 max=0,0 keep=0 fault=NONE");
+check(sh && sh.axis === "Y" && sh.steps[1] === -120, "homing axis + negative steps");
+check(G.parseStatus(line.replace("axis=-", "axis=Z")).axis === null, "unknown axis Z ignored");
+const sk = G.parseStatus("@S mode=FAULT axis=- phase=MAX pos=1300,200 steps=910,100 span=2900,2100 " +
+                         "homed=0,0 estop=0 min=0,0 max=0,0 keep=1 fault=ESTOP");
 check(sk && sk.keep && sk.pos[0] === 1300 && !sk.homed[0], "keep=1 parsed, coords kept while faulted");
 check(G.parseStatus("g 20 20" + line) && G.parseStatus("g 20 20" + line).pos[1] === 4096, "marker after echoed text");
 check(G.parseStatus(line + "\r") !== null, "trailing CR");
-const sp = G.parseStatus(line.replace("fault=NONE", "fault=HOME TIMEOUT Z").replace("mode=IDLE", "mode=FAULT"));
-check(sp && sp.fault === "HOME TIMEOUT Z", "fault name with spaces + axis");
-check(G.parseStatus(line.replace("pos=2048,4096,-1", "pos=2048,4096")) === null, "only 2 values rejected");
-check(G.parseStatus(line.replace("homed=1,1,0", "homed=1,x,0")) === null, "garbled value rejected");
-check(G.parseStatus(line.replace(" span=2900,2100,0", "")) === null, "missing field rejected");
-check(G.parseStatus(line.replace("fault=", "zon=0 fault=")).zOn === false, "zon=0 parsed");
-check(G.parseStatus(line.replace("fault=", "zon=1 fault=")).zOn === true, "zon=1 parsed");
+const sp = G.parseStatus(line.replace("fault=NONE", "fault=HOME TIMEOUT Y").replace("mode=IDLE", "mode=FAULT"));
+check(sp && sp.fault === "HOME TIMEOUT Y", "fault name with spaces + axis");
+check(G.parseStatus(line.replace("pos=2048,4096", "pos=2048")) === null, "only 1 value rejected");
+check(G.parseStatus(line.replace("pos=2048,4096", "pos=2048,4096,-1")) === null, "old 3-axis value rejected");
+check(G.parseStatus(line.replace("homed=1,1", "homed=1,x")) === null, "garbled value rejected");
+check(G.parseStatus(line.replace(" span=2900,2100", "")) === null, "missing field rejected");
+check(G.parseStatus(line.replace("fault=", "zon=0 fault=")) !== null && !("zOn" in G.parseStatus(line)),
+      "unknown fields (old zon=) ignored");
 check(eq(G.parseStatus(line.replace("fault=", "path=2/5 fault=")).path, { started: 2, total: 5 }), "path=2/5 parsed");
 check(G.parseStatus(line.replace("fault=", "path=0/0 fault=")).path === null, "path=0/0 = no path");
 check(G.parseStatus(line.replace("fault=", "path=x fault=")).path === null, "garbled path ignored");
 check(G.parseStatus("@S mode=IDLE phase=MIN coord=1 steps=0 span=0 homed=0 estop=0 min=0 max=0 fault=NONE") === null,
       "old one-axis line rejected");
 check(G.parseStatus("X coord=0 steps=0") === null && G.parseStatus("") === null, "plain lines");
-
-// --- Z bar mapping ---------------------------------------------------------
-check(G.Z_LEVELS === 9 && G.zCoord(0) === 0 && G.zCoord(8) === 4096 && G.zCoord(4) === 2048, "z coords");
-check(G.zIndex(255) === 0 && G.zIndex(256) === 1 && G.zIndex(4096) === 8 && G.zIndex(-1) === -1, "z rounding");
-for (let i = 0; i < G.Z_LEVELS; i++) check(G.zIndex(G.zCoord(i)) === i, "z round trip " + i);
-const near = (a, b) => Math.abs(a - b) < 1e-9;
-check(near(G.markerFraction(0, 9), 0.5 / 9) && near(G.markerFraction(4096, 9), 8.5 / 9), "z marker at button centres");
-check(G.markerFraction(-1, 9) === null, "no z marker when not homed");
+check(eq(G.AXES, ["X", "Y"]) && G.zCoord === undefined && G.Z_LEVELS === undefined, "only X and Y; no Z helpers");
 
 // --- grid cells ------------------------------------------------------------
 check(eq(G.GRID_SIZES, [3, 8, 16, 32]) && G.FINE === 32 && G.PATH_MAX === 64, "sizes / limits");
@@ -354,63 +349,54 @@ check(G.pathCommand([[256, 256], [3840, 256], [3840, 3840]]) === "w 256 256 3840
 }
 
 // --- buttons ---------------------------------------------------------------
-const S = (o) => Object.assign({ mode: "IDLE", phase: "MIN", axis: null, pos: [-1, -1, -1], steps: [0, 0, 0],
-                                 span: [0, 0, 0], homed: [false, false, false], min: [false, false, false],
-                                 max: [false, false, false], estop: false, keep: false, zOn: true, path: null,
+const S = (o) => Object.assign({ mode: "IDLE", phase: "MIN", axis: null, pos: [-1, -1], steps: [0, 0],
+                                 span: [0, 0], homed: [false, false], min: [false, false],
+                                 max: [false, false], estop: false, keep: false, path: null,
                                  fault: "NONE" }, o);
 const unhomed = S({});
-const allHomed = S({ homed: [true, true, true], pos: [1000, 2000, 4096], span: [2900, 2100, 1500] });
-const xyOnly = S({ homed: [true, true, false] }), zOnly = S({ homed: [false, false, true] });
-const homingZmin = S({ mode: "HOME", axis: "Z", phase: "MIN" });
-const homingYmax = S({ mode: "HOME", axis: "Y", phase: "MAX", steps: [2900, 400, 1500] });
-const moving = S({ mode: "MOVE", homed: [true, true, true] });
+const allHomed = S({ homed: [true, true], pos: [1000, 2000], span: [2900, 2100] });
+const xOnly = S({ homed: [true, false] }), yOnly = S({ homed: [false, true] });
+const homingXmin = S({ mode: "HOME", axis: "X", phase: "MIN" });
+const homingYmax = S({ mode: "HOME", axis: "Y", phase: "MAX", steps: [2900, 400] });
+const moving = S({ mode: "MOVE", homed: [true, true] });
 const faulted = S({ mode: "FAULT", fault: "LIMIT Y" }), faultedHeld = S({ mode: "FAULT", fault: "ESTOP", estop: true });
 const keepable = S({ mode: "FAULT", fault: "ESTOP", keep: true });
 const keepableHeld = S({ mode: "FAULT", fault: "ESTOP", keep: true, estop: true });
 
 const table = [
   ["estop", unhomed, "e"], ["estop", moving, "e"], ["estop", faulted, "e"],
-  ["stop", moving, "x"], ["stop", homingZmin, "x"], ["stop", allHomed, null], ["stop", faulted, null],
-  ["home", unhomed, "h"], ["home", allHomed, "h"], ["home", homingZmin, null], ["home", faulted, null], ["home", moving, null],
-  ["home:X", unhomed, "h x"], ["home:Y", allHomed, "h y"], ["home:Z", unhomed, "h z"],
-  ["home:Z", homingYmax, null], ["home:W", unhomed, null],
+  ["stop", moving, "x"], ["stop", homingXmin, "x"], ["stop", allHomed, null], ["stop", faulted, null],
+  ["home", unhomed, "h"], ["home", allHomed, "h"], ["home", homingXmin, null], ["home", faulted, null], ["home", moving, null],
+  ["home:X", unhomed, "h x"], ["home:Y", allHomed, "h y"], ["home:Y", homingYmax, null],
+  ["home:Z", unhomed, null], ["home:W", unhomed, null],
   ["reset", faulted, "r"], ["reset", faultedHeld, null], ["reset", allHomed, null], ["reset", keepable, "r"],
   ["resetkeep", keepable, "r k"], ["resetkeep", keepableHeld, null], ["resetkeep", faulted, null],
   ["resetkeep", allHomed, null],
-  ["min", homingZmin, "pz0"], ["max", homingZmin, "pz1"], ["min", homingYmax, "py0"], ["max", homingYmax, "py1"],
+  ["min", homingXmin, "px0"], ["max", homingXmin, "px1"], ["min", homingYmax, "py0"], ["max", homingYmax, "py1"],
   ["min", allHomed, null], ["max", unhomed, null], ["min", faulted, null],
-  ["min", S({ mode: "HOME", axis: "X" }), "px0"],
-  ["z:0", allHomed, "z 0"], ["z:8", allHomed, "z 4096"], ["z:3", zOnly, "z 1536"],
-  ["z:3", xyOnly, null], ["z:3", moving, null], ["z:9", allHomed, null],
+  ["z:0", allHomed, null], ["z:3", allHomed, null],
   ["cell:1:1", allHomed, null], ["nope", allHomed, null],
-  // Z disabled in firmware (zon=0): no Z homing or moves, X/Y unaffected
-  ["home:Z", S({ zOn: false }), null], ["z:3", S({ zOn: false, homed: [true, true, true] }), null],
-  ["home", S({ zOn: false }), "h"], ["home:X", S({ zOn: false }), "h x"],
 ];
 for (const [btn, s, want] of table) {
   const got = G.commandFor(btn, s);
   check(got === want, `commandFor(${btn}, ${s.mode}/${s.axis}/homed=${s.homed}) = ${got}, want ${want}`);
 }
 check(G.commandFor("estop", null) === null, "no status -> nothing (index.html sends e directly)");
-check(G.canPlan(allHomed) && G.canPlan(xyOnly) && !G.canPlan(zOnly) && !G.canPlan(moving) && !G.canPlan(null) &&
+check(G.canPlan(allHomed) && !G.canPlan(xOnly) && !G.canPlan(yOnly) && !G.canPlan(moving) && !G.canPlan(null) &&
       !G.canPlan(faulted), "path planning only when idle with X and Y homed");
 
 // --- hint ---------------------------------------------------------------
 check(/Connect/.test(G.hint(null)), "hint: no status");
-check(/HOME ALL/.test(G.hint(unhomed)) && /0,0/.test(G.hint(unhomed)), "hint: not homed, ends at 0,0");
-check(/Homing Z/.test(G.hint(homingZmin)) && /keypad D/.test(G.hint(homingZmin)), "hint: Z seeking MIN, key D");
-check(/Homing Y/.test(G.hint(homingYmax)) && /400 steps/.test(G.hint(homingYmax)) && /keypad 3/.test(G.hint(homingYmax)),
-      "hint: Y measuring, key 3");
-check(/Not homed yet: Z/.test(G.hint(xyOnly)) && /X, Y/.test(G.hint(zOnly)), "hint: partly homed");
+check(/HOME ALL \(X, then Y\)/.test(G.hint(unhomed)) && /0,0/.test(G.hint(unhomed)), "hint: not homed, X then Y, ends at 0,0");
+check(/Homing X/.test(G.hint(homingXmin)) && /Press MIN/.test(G.hint(homingXmin)), "hint: X seeking MIN");
+check(/Homing Y/.test(G.hint(homingYmax)) && /400 steps/.test(G.hint(homingYmax)) && /Press MAX/.test(G.hint(homingYmax)),
+      "hint: Y measuring");
+check(!/keypad/.test(G.hint(homingXmin) + G.hint(homingYmax)), "hint: no keypad limit keys");
+check(/Not homed yet: Y\./.test(G.hint(xOnly)) && /Not homed yet: X\./.test(G.hint(yOnly)), "hint: partly homed");
 check(/RESET/.test(G.hint(faulted)) && /LIMIT Y/.test(G.hint(faulted)) && /Release/.test(G.hint(faultedHeld)), "hint: faults");
 check(/keep home/.test(G.hint(keepable)) && !/keep home/.test(G.hint(faulted)), "hint: keep-home only when allowed");
-check(/plan a path/.test(G.hint(allHomed)), "hint: homed");
-const zOff = (o) => S(Object.assign({ zOn: false }, o));
-check(/X, then Y\)/.test(G.hint(zOff({}))) && !/Z/.test(G.hint(zOff({}))), "hint: Z off, HOME ALL = X then Y");
-check(/Z, then X, then Y/.test(G.hint(unhomed)), "hint: Z on, Z first");
-check(/^Homed/.test(G.hint(zOff({ homed: [true, true, false] }))) && !/Z bar/.test(G.hint(zOff({ homed: [true, true, false] }))),
-      "hint: X, Y homed is enough when Z is off");
-check(/Not homed yet: Y\./.test(G.hint(zOff({ homed: [true, false, false] }))), "hint: Z off, only Y missing");
+check(/^Homed/.test(G.hint(allHomed)) && /plan a path/.test(G.hint(allHomed)), "hint: homed");
+check(!/Z/.test([unhomed, allHomed, xOnly, homingXmin, homingYmax].map(G.hint).join(" ")), "hints never mention Z");
 check(/Moving/.test(G.hint(moving)), "hint: moving");
 check(/move 2 of 5/.test(G.hint(S({ mode: "MOVE", path: { started: 2, total: 5 } }))), "hint: path progress");
 
